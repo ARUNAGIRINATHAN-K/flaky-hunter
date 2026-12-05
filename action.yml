@@ -1,0 +1,76 @@
+name: "Flaky Hunter Triage"
+description: "Classify CI failure logs, JUnit XML, or GitHub Actions JSON into a flaky test archetype."
+inputs:
+  log-file:
+    description: "Path to the CI log, JUnit XML, or GitHub Actions JSON file"
+    required: true
+  format:
+    description: "Input format: auto, text, junit, or gha-json"
+    required: false
+    default: "auto"
+  comment-pr:
+    description: "Opt-in: post triage summary as a PR comment (requires github-token and pull-requests: write)"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used only when comment-pr is 'true'"
+    required: false
+    default: ""
+outputs:
+  archetype:
+    description: "Top classified flaky archetype"
+    value: ${{ steps.classify.outputs.archetype }}
+  confidence:
+    description: "Classification confidence (High, Med, Low)"
+    value: ${{ steps.classify.outputs.confidence }}
+  report-path:
+    description: "Path to generated markdown triage summary"
+    value: ${{ steps.classify.outputs.report_path }}
+runs:
+  using: "composite"
+  steps:
+    - name: Classify failure log
+      id: classify
+      shell: bash
+      env:
+        INPUT_LOG_FILE: ${{ inputs.log-file }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        if [[ ! -f "$INPUT_LOG_FILE" ]]; then
+          echo "Error: log-file not found: $INPUT_LOG_FILE" >&2
+          exit 1
+        fi
+        RESULT_JSON=$(python3 "$ACTION_PATH/scripts/classify.py" "$INPUT_LOG_FILE" --format "$INPUT_FORMAT" --json)
+        ARCHETYPE=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["top_archetype"])' "$RESULT_JSON")
+        CONFIDENCE=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["confidence"])' "$RESULT_JSON")
+        KEYWORDS=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(", ".join(d["matched_keywords"]) or "none")' "$RESULT_JSON")
+
+        {
+          echo "### Flaky Hunter Triage"
+          echo ""
+          echo "- **Archetype:** $ARCHETYPE"
+          echo "- **Confidence:** $CONFIDENCE (keyword heuristic on single log)"
+          echo "- **Matched keywords:** $KEYWORDS"
+          echo "- **Checklist:** \`references/archetypes.md\`"
+        } > flaky-triage.md
+
+        cat flaky-triage.md >> "$GITHUB_STEP_SUMMARY"
+
+        {
+          echo "archetype=$ARCHETYPE"
+          echo "confidence=$CONFIDENCE"
+          echo "report_path=flaky-triage.md"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Comment on PR (opt-in)
+      if: ${{ inputs.comment-pr == 'true' && inputs.github-token != '' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        gh pr comment "$PR_NUMBER" --body-file flaky-triage.md
+

@@ -1,19 +1,192 @@
 #!/usr/bin/env python3
-"""Classify CI log -> flaky archetype. Usage: python3 classify.py < log.txt  OR  python3 classify.py log.txt"""
-import sys, re
-text = open(sys.argv[1]).read() if len(sys.argv) > 1 else sys.stdin.read()
-t = text.lower()
-rules = [
-    ("Time / Timezone", ["timezone","dst","midnight","date","expired","utc"]),
-    ("Async / Race", ["timeout","timed out","await","promise","race","sleep","event loop","webhook","not yet"]),
-    ("Test Order / Shared State", ["already exists","duplicate","unique constraint","leftover","dirty","order","depends","state"]),
-    ("Randomness / Seed", ["random","seed","shuffle","uuid","hash","ordering","non-deterministic"]),
-    ("Network / External", ["connection","econnreset","502","503","dns","socket","network","rate limit","429"]),
-    ("Resource Leak / Port", ["address already in use","port","too many open files","no space","leak","out of memory"]),
-    ("UI Timing", ["element not found","stale","detached","playwright","cypress","locator","visible","animation"]),
+"""Classify CI logs, JUnit XML, or GitHub Actions JSON into flaky archetypes.
+
+Usage:
+  python3 scripts/classify.py < log.txt
+  python3 scripts/classify.py log.txt
+  python3 scripts/classify.py junit.xml --format junit --json
+  python3 scripts/classify.py gha-jobs.json --format gha-json
+"""
+import argparse
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+RULES: List[Tuple[str, List[str]]] = [
+    ("Time / Timezone / Clock", ["timezone", r"\bdst\b", "midnight", "date", "expired", r"\butc\b", "month-end", "clock"]),
+    ("Async / Race", ["timeout", "timed out", r"\bawait\b", "promise", "race", "sleep", "event loop", "webhook", "not yet"]),
+    ("Test Order / Shared State", ["already exists", "duplicate", "unique constraint", "leftover", "dirty", "order", "depends", "shared state"]),
+    ("Randomness / Seed", ["random", "seed", "shuffle", "uuid", "hash", "ordering", "non-deterministic"]),
+    ("Network / External", ["connection", "econnreset", r"\b502\b", r"\b503\b", r"\bdns\b", "socket", "network", "rate limit", r"\b429\b"]),
+    ("Resource Leak / Port", ["address already in use", r"\bport\b", "too many open files", "no space", "leak", "out of memory", r"\boom\b"]),
+    ("UI Timing", ["element not found", "stale", "detached", "playwright", "cypress", "locator", "visible", "animation"]),
 ]
-scores = [(name, sum(1 for pat in pats if re.search(pat, t))) for name, pats in rules]
-scores.sort(key=lambda x: -x[1])
-print(f"Top archetype: {scores[0][0]} (score {scores[0][1]})")
-for n,s in scores: print(f"  {n}: {s}")
-print("See references/archetypes.md for checklist for top archetype.")
+
+
+def extract_from_junit(raw: str) -> Tuple[str, List[str]]:
+    """Extract failing test names and failure/error text from JUnit XML."""
+    root = ET.fromstring(raw)
+    snippets: List[str] = []
+    evidence_items: List[str] = []
+
+    for tc in root.iter("testcase"):
+        name = tc.attrib.get("name", "<unknown>")
+        classname = tc.attrib.get("classname", "")
+        full_name = f"{classname}::{name}" if classname else name
+        for tag in ("failure", "error"):
+            node = tc.find(tag)
+            if node is not None:
+                msg = node.attrib.get("message", "")
+                body = (node.text or "").strip()
+                combined = " ".join(part for part in (full_name, msg, body) if part)
+                snippets.append(combined)
+                evidence_items.append(f"JUnit {tag} in {full_name}: {(msg or body)[:120]}".strip())
+
+    for tag in ("system-out", "system-err"):
+        for node in root.iter(tag):
+            if node.text and node.text.strip():
+                snippets.append(node.text.strip())
+
+    return "\n".join(snippets), evidence_items
+
+
+def extract_from_gha_json(raw: str) -> Tuple[str, List[str]]:
+    """Extract failing job/step/annotation text from GitHub Actions JSON."""
+    data = json.loads(raw)
+    snippets: List[str] = []
+    evidence_items: List[str] = []
+
+    def walk(obj: object, path: str = "") -> None:
+        if isinstance(obj, dict):
+            conclusion = str(obj.get("conclusion", "")).lower()
+            name = obj.get("name") or obj.get("title") or obj.get("message") or ""
+            if conclusion in ("failure", "timed_out", "cancelled") and name:
+                evidence_items.append(f"GHA {conclusion}: {name}")
+                snippets.append(str(name))
+            for key in ("message", "raw_details", "summary", "text", "error", "log", "logs"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    snippets.append(val)
+            for k, v in obj.items():
+                walk(v, f"{path}.{k}" if path else k)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item, path)
+        elif isinstance(obj, str) and path.endswith(("logs", "errors", "lines")):
+            snippets.append(obj)
+
+    walk(data)
+    return "\n".join(snippets), evidence_items
+
+
+def detect_format(raw: str) -> str:
+    stripped = raw.lstrip()
+    if stripped.startswith("<"):
+        return "junit"
+    if stripped.startswith("{") or stripped.startswith("["):
+        return "gha-json"
+    return "text"
+
+
+def score_text(text: str) -> Tuple[List[Tuple[str, int, List[str]]], str]:
+    lowered = text.lower()
+    results: List[Tuple[str, int, List[str]]] = []
+    for name, patterns in RULES:
+        matched = [pat.strip(r"\b") for pat in patterns if re.search(pat, lowered)]
+        results.append((name, len(matched), matched))
+    results.sort(key=lambda item: -item[1])
+
+    top_score = results[0][1]
+    second_score = results[1][1] if len(results) > 1 else 0
+    if top_score >= 3 and (top_score - second_score) >= 2:
+        confidence = "High"
+    elif top_score >= 1:
+        confidence = "Med" if (top_score - second_score) >= 1 else "Low"
+    else:
+        confidence = "Low"
+    return results, confidence
+
+
+def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
+    if not raw.strip():
+        raise ValueError("Input is empty; provide a CI log, JUnit XML, or GitHub Actions JSON.")
+
+    resolved_fmt = detect_format(raw) if fmt == "auto" else fmt
+    extracted_evidence: List[str] = []
+
+    if resolved_fmt == "junit":
+        text, extracted_evidence = extract_from_junit(raw)
+        if not text.strip():
+            text = raw
+    elif resolved_fmt == "gha-json":
+        text, extracted_evidence = extract_from_gha_json(raw)
+        if not text.strip():
+            text = raw
+    elif resolved_fmt == "text":
+        text = raw
+    else:
+        raise ValueError(f"Unsupported format: {resolved_fmt}")
+
+    scored, confidence = score_text(text)
+    top_name, top_score, top_keywords = scored[0]
+
+    return {
+        "format": resolved_fmt,
+        "top_archetype": top_name if top_score > 0 else "Unclassified",
+        "top_score": top_score,
+        "confidence": confidence,
+        "matched_keywords": top_keywords,
+        "evidence": extracted_evidence[:10],
+        "scores": [{"archetype": name, "score": s, "keywords": kw} for name, s, kw in scored],
+        "reference": "references/archetypes.md",
+    }
+
+
+def main(argv: List[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Classify CI logs, JUnit XML, or GitHub Actions JSON into a flaky test archetype."
+    )
+    parser.add_argument("file", nargs="?", help="Path to log/XML/JSON file (reads stdin if omitted)")
+    parser.add_argument(
+        "--format",
+        choices=("auto", "text", "junit", "gha-json"),
+        default="auto",
+        help="Input format (default: auto)",
+    )
+    parser.add_argument("--json", action="store_true", help="Output structured JSON")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.file:
+            raw = Path(args.file).read_text(encoding="utf-8", errors="replace")
+        else:
+            raw = sys.stdin.read()
+        result = classify_input(raw, fmt=args.format)
+    except (OSError, ET.ParseError, json.JSONDecodeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+        return 0
+
+    print(f"Input format: {result['format']}")
+    print(f"Top archetype: {result['top_archetype']} (score {result['top_score']}, confidence {result['confidence']})")
+    if result["matched_keywords"]:
+        print(f"Matched keywords: {', '.join(result['matched_keywords'])}")
+    if result["evidence"]:
+        print("Extracted evidence:")
+        for item in result["evidence"]:
+            print(f"  - {item}")
+    print("All scores:")
+    for entry in result["scores"]:
+        print(f"  {entry['archetype']}: {entry['score']}")
+    print(f"See {result['reference']} for checklist for top archetype.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

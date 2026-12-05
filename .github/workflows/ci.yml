@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Smoke-test repro-loop.sh
+        run: |
+          chmod +x scripts/repro-loop.sh
+          ./scripts/repro-loop.sh "echo ok" 3 /tmp/ci-repro.log
+
+      - name: Smoke-test install.sh in temp directory
+        run: |
+          chmod +x install.sh
+          TMP_HOME=$(mktemp -d)
+          mkdir -p "$TMP_HOME/.claude"
+          ./install.sh --home "$TMP_HOME" --dry-run
+          ./install.sh --home "$TMP_HOME"
+          test -f "$TMP_HOME/.claude/skills/flaky-hunter/SKILL.md"
+          rm -rf "$TMP_HOME"
+
