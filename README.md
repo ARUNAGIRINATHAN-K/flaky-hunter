@@ -11,10 +11,11 @@ A cross-platform agent skill (`v0.1.0`) for hunting, reproducing, diagnosing, fi
 
 Flaky tests hide real race conditions, timezone bugs, and shared state behind "passes on my machine" and manual CI re-runs. `flaky-hunter` enforces an evidence-first workflow—requiring a confirmed reproduction, a causal root-cause chain, a ranked fix, and `50/50` verification—while banning `sleep()`, `.retry(3)`, and `.skip` workarounds.
 
-**Jump to:** [Quick Start](#quick-start) · [How It Works](#how-it-works) · [Demo](#demo) · [Proof](#proof) · [Helper Scripts](#helper-scripts) · [GitHub Action](#github-action) · [Versioning & Releases](#versioning--releases) · [Contributing](#contributing)
+**Jump to:** [Quick Start](#quick-start) · [How It Works](#how-it-works) · [Real-World Investigations](#real-world-investigations) · [Demo](#demo) · [Proof](#proof) · [Helper Scripts](#helper-scripts) · [GitHub Action](#github-action) · [Versioning & Releases](#versioning--releases) · [Contributing](#contributing)
 
+---
 
-<h2>Skill != Prompt. Skill = Workflow + Deterministic Tools</h2>
+> **Proof:** Fixed doc contract in pytest-dev/pytest [#15542] — [fix-11603-docstring-multiprocess-safe](https://github.com/pytest-dev/pytest/pull/15542)
 
 ---
 
@@ -114,7 +115,23 @@ Risk: Low — bounded wait_for timeout (5s) still fails fast on real regressions
 
 ## Proof
 
-*No verified external PR proof links are recorded yet.* Once a real flaky test is fixed and verified with `50/50` reproduction/verification logs, link the PR and verification summary here.
+<details>
+
+<summary><b>Proof:<b>Fixed doc contract in pytest-dev/pytest</summary>
+
+## Real-World Investigations
+
+Flaky Hunter is used to investigate historical flaky-test reports using structured triage, multi-environment reproduction, and root-cause analysis—including verifying when an issue is already handled upstream so no duplicate PR is opened.
+
+- **[pytest Issue #11603 Case Study](investigations/pytest-11603/README.md)** — Experimental observations from investigating `testing/_py/test_local.py::TestLocalPath::test_make_numbered_dir_multiprocess_safe`:
+  - `50` recorded executions.
+  - `4` concurrent workers in the dedicated parallel experiment.
+  - `2` tested operating environments (Windows 11 and Ubuntu WSL2).
+  - `0` failures observed (experimental observations; does not claim the historical Fedora CI race is fixed).
+
+Fixed doc contract in pytest-dev/pytest [#15542] — [fix-11603-docstring-multiprocess-safe](https://github.com/pytest-dev/pytest/pull/15542)
+
+</details>
 
 ---
 
@@ -229,6 +246,11 @@ flaky-hunter/
 ├── references/
 │   ├── archetypes.md                     # Checklists for all 7 flaky archetypes
 │   └── fix-patterns.md                   # 25 Before -> After canonical fix patterns
+├── investigations/
+│   └── pytest-11603/
+│       ├── README.md                     # Case study report for pytest #11603
+│       ├── results.md                    # Experiment table and observed xdist output
+│       └── pytest_parallel_copies.py     # Experimental 4-copy pytest collection plugin
 └── examples/
     └── before-after/
         ├── README.md                     # Index of illustrative examples
