@@ -1,4 +1,8 @@
-# Examples (Illustrative)
+# Examples
+
+- [00-pytest-11603-docstring.md](00-pytest-11603-docstring.md) — **Real Investigation (When NOT to open a PR):** `pytest` [#11603](https://github.com/pytest-dev/pytest/issues/11603) / [#11611](https://github.com/pytest-dev/pytest/pull/11611) (Windows `20/20` + Linux `XPASS`, `path.py:1275` docstring already fixed upstream, no duplicate PR opened)
+
+### Illustrative Examples
 
 These examples are **illustrative** demonstrations of common flaky patterns and their fixes—not links to external merged PRs.
 
