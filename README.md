@@ -1,6 +1,8 @@
-![Flaky Hunter](docs/set/flake_hunter.png)
+<div align="center">
+<img src="docs/set/flake_hunter.png" width="500px">
+</div>
 
-# flaky-hunter
+# Flaky Hunter
 
 [![GitHub stars](https://img.shields.io/github/stars/ARUNAGIRINATHAN-K/flaky-hunter?style=flat)](https://github.com/ARUNAGIRINATHAN-K/flaky-hunter/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -10,6 +12,9 @@ A cross-platform agent skill (`v0.1.0`) for hunting, reproducing, diagnosing, fi
 Flaky tests hide real race conditions, timezone bugs, and shared state behind "passes on my machine" and manual CI re-runs. `flaky-hunter` enforces an evidence-first workflow—requiring a confirmed reproduction, a causal root-cause chain, a ranked fix, and `50/50` verification—while banning `sleep()`, `.retry(3)`, and `.skip` workarounds.
 
 **Jump to:** [Quick Start](#quick-start) · [How It Works](#how-it-works) · [Demo](#demo) · [Proof](#proof) · [Helper Scripts](#helper-scripts) · [GitHub Action](#github-action) · [Versioning & Releases](#versioning--releases) · [Contributing](#contributing)
+
+
+<h2>Skill != Prompt. Skill = Workflow + Deterministic Tools</h2>
 
 ---
 
