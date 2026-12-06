@@ -153,7 +153,7 @@ else
   fi
 fi
 
-if [[ ${#DESTS[@]} -eq 0 ]]; then
+if [[ -z "${DESTS[*]-}" ]]; then
   echo "No supported agent directories detected." >&2
   echo "Specify one explicitly with --agent <claude|codex|cursor|gemini|antigravity> (and --project for Antigravity IDE)." >&2
   exit 1
@@ -172,7 +172,19 @@ copy_skill_files() {
   fi
 }
 
-for entry in "${DESTS[@]}"; do
+overwrite_skill_files() {
+  local dest="$1"
+  local parent_dir
+  parent_dir="$(dirname "$dest")"
+  mkdir -p "$parent_dir"
+  local staging
+  staging="$(mktemp -d "${parent_dir}/.${SKILL_NAME}.tmp.XXXXXX")"
+  copy_skill_files "$staging"
+  rm -rf "$dest"
+  mv "$staging" "$dest"
+}
+
+for entry in ${DESTS[@]+"${DESTS[@]}"}; do
   dest="${entry%%|*}"
   label="${entry#*|}"
 
@@ -181,8 +193,7 @@ for entry in "${DESTS[@]}"; do
       if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "[dry-run] Would overwrite $label at: $dest"
       else
-        rm -rf "$dest"
-        copy_skill_files "$dest"
+        overwrite_skill_files "$dest"
         echo "Updated $label at: $dest"
       fi
     else
@@ -191,8 +202,7 @@ for entry in "${DESTS[@]}"; do
       elif [[ -t 0 ]]; then
         read -r -p "$label already exists at $dest. Overwrite? [y/N] " reply
         if [[ "$reply" =~ ^[Yy]$ ]]; then
-          rm -rf "$dest"
-          copy_skill_files "$dest"
+          overwrite_skill_files "$dest"
           echo "Updated $label at: $dest"
         else
           echo "Skipped $label at: $dest"

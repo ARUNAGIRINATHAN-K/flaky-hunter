@@ -25,6 +25,11 @@ RULES: List[Tuple[str, List[str]]] = [
     ("UI Timing", ["element not found", "stale", "detached", "playwright", "cypress", "locator", "visible", "animation"]),
 ]
 
+COMPILED_RULES: List[Tuple[str, List[Tuple[str, re.Pattern]]]] = [
+    (name, [(pat.replace(r"\b", ""), re.compile(pat)) for pat in patterns])
+    for name, patterns in RULES
+]
+
 
 def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
@@ -45,11 +50,12 @@ def extract_from_junit(raw: str) -> Tuple[str, List[str]]:
             for child in elem:
                 child_tag = _local_tag(child.tag)
                 if child_tag in ("failure", "error"):
+                    err_type = child.attrib.get("type", "")
                     msg = child.attrib.get("message", "")
                     body = (child.text or "").strip()
-                    combined = " ".join(part for part in (full_name, msg, body) if part)
+                    combined = " ".join(part for part in (full_name, err_type, msg, body) if part)
                     snippets.append(combined)
-                    evidence_items.append(f"JUnit {child_tag} in {full_name}: {(msg or body)[:120]}".strip())
+                    evidence_items.append(f"JUnit {child_tag} in {full_name}: {(msg or err_type or body)[:120]}".strip())
         elif tag in ("system-out", "system-err"):
             if elem.text and elem.text.strip():
                 snippets.append(elem.text.strip())
@@ -88,20 +94,33 @@ def extract_from_gha_json(raw: str) -> Tuple[str, List[str]]:
     return "\n".join(snippets), evidence_items
 
 
+def _strip_bom(raw: str) -> str:
+    return raw.lstrip("\ufeff")
+
+
 def detect_format(raw: str) -> str:
-    stripped = raw.lstrip()
+    cleaned = _strip_bom(raw)
+    stripped = cleaned.lstrip()
     if stripped.startswith("<"):
-        return "junit"
+        try:
+            ET.fromstring(cleaned)
+            return "junit"
+        except ET.ParseError:
+            return "text"
     if stripped.startswith("{") or stripped.startswith("["):
-        return "gha-json"
+        try:
+            json.loads(cleaned)
+            return "gha-json"
+        except json.JSONDecodeError:
+            return "text"
     return "text"
 
 
 def score_text(text: str) -> Tuple[List[Tuple[str, int, List[str]]], str]:
     lowered = text.lower()
     results: List[Tuple[str, int, List[str]]] = []
-    for name, patterns in RULES:
-        matched = [pat.replace(r"\b", "") for pat in patterns if re.search(pat, lowered)]
+    for name, compiled_patterns in COMPILED_RULES:
+        matched = [label for label, regex in compiled_patterns if regex.search(lowered)]
         results.append((name, len(matched), matched))
     results.sort(key=lambda item: -item[1])
 
@@ -116,42 +135,50 @@ def score_text(text: str) -> Tuple[List[Tuple[str, int, List[str]]], str]:
     return results, confidence
 
 
-def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
-    if not raw.strip():
+def _extract(cleaned: str, fmt: str) -> Tuple[str, List[str]]:
+    if fmt == "junit":
+        text, extracted_evidence = extract_from_junit(cleaned)
+    elif fmt == "gha-json":
+        text, extracted_evidence = extract_from_gha_json(cleaned)
+    elif fmt == "text":
+        text, extracted_evidence = cleaned, []
+    else:
+        raise ValueError(f"Unsupported format: {fmt}")
+    if not text.strip():
+        text = cleaned
+    return text, extracted_evidence
+
+
+def _classify_with_warning(raw: str, fmt: str = "auto") -> Tuple[Dict[str, object], Optional[str]]:
+    cleaned = _strip_bom(raw)
+    if not cleaned.strip():
         raise ValueError("Input is empty; provide a CI log, JUnit XML, or GitHub Actions JSON.")
 
-    resolved_fmt = detect_format(raw) if fmt == "auto" else fmt
-    extracted_evidence: List[str] = []
-    warning: Optional[str] = None
-
-    if resolved_fmt == "junit":
-        try:
-            text, extracted_evidence = extract_from_junit(raw)
-        except ET.ParseError as exc:
-            if fmt != "auto":
-                raise
-            warning = f"Warning: auto-detected junit failed to parse ({exc}); falling back to text."
-            resolved_fmt = "text"
-            text = raw
+    fallback_warning: Optional[str] = None
+    if fmt == "auto":
+        stripped = cleaned.lstrip()
+        if stripped.startswith("<"):
+            try:
+                text, extracted_evidence = _extract(cleaned, "junit")
+                resolved_fmt = "junit"
+            except ET.ParseError:
+                resolved_fmt = "text"
+                text, extracted_evidence = cleaned, []
+                fallback_warning = "Warning: input starts with '<' but failed XML parsing; falling back to plain text."
+        elif stripped.startswith("{") or stripped.startswith("["):
+            try:
+                text, extracted_evidence = _extract(cleaned, "gha-json")
+                resolved_fmt = "gha-json"
+            except json.JSONDecodeError:
+                resolved_fmt = "text"
+                text, extracted_evidence = cleaned, []
+                fallback_warning = "Warning: input starts with JSON delimiter but failed JSON parsing; falling back to plain text."
         else:
-            if not text.strip():
-                text = raw
-    elif resolved_fmt == "gha-json":
-        try:
-            text, extracted_evidence = extract_from_gha_json(raw)
-        except json.JSONDecodeError as exc:
-            if fmt != "auto":
-                raise
-            warning = f"Warning: auto-detected gha-json failed to parse ({exc}); falling back to text."
             resolved_fmt = "text"
-            text = raw
-        else:
-            if not text.strip():
-                text = raw
-    elif resolved_fmt == "text":
-        text = raw
+            text, extracted_evidence = cleaned, []
     else:
-        raise ValueError(f"Unsupported format: {resolved_fmt}")
+        resolved_fmt = fmt
+        text, extracted_evidence = _extract(cleaned, resolved_fmt)
 
     scored, confidence = score_text(text)
     top_name, top_score, top_keywords = scored[0]
@@ -166,8 +193,11 @@ def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
         "scores": [{"archetype": name, "score": s, "keywords": kw} for name, s, kw in scored],
         "reference": "references/archetypes.md",
     }
-    if warning:
-        result["warning"] = warning
+    return result, fallback_warning
+
+
+def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
+    result, _ = _classify_with_warning(raw, fmt=fmt)
     return result
 
 
@@ -187,15 +217,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         if args.file:
-            raw = Path(args.file).read_text(encoding="utf-8", errors="replace")
+            raw = Path(args.file).read_text(encoding="utf-8-sig", errors="replace")
         else:
             raw = sys.stdin.read()
-        result = classify_input(raw, fmt=args.format)
+        result, warning = _classify_with_warning(raw, fmt=args.format)
     except (OSError, ET.ParseError, json.JSONDecodeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    warning = result.pop("warning", None)
     if warning:
         print(warning, file=sys.stderr)
 
