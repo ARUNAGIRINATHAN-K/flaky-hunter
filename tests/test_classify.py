@@ -1,7 +1,10 @@
+import io
 import json
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -99,6 +102,84 @@ class TestClassify(unittest.TestCase):
         })
         res = classify.classify_input(gha_data, fmt="gha-json")
         self.assertEqual(res["top_archetype"], "Network / External")
+
+    def test_auto_detect_bracketed_timestamp_falls_back_to_text(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        res = classify.classify_input(log)
+        self.assertEqual(res["format"], "text")
+
+    def test_auto_detect_leading_angle_bracket_falls_back_to_text(self):
+        log = "<frozen importlib._bootstrap>: test timed out waiting for webhook"
+        res = classify.classify_input(log)
+        self.assertEqual(res["format"], "text")
+        self.assertEqual(res["top_archetype"], "Async / Race")
+
+    def test_valid_json_array_detected_as_gha_json(self):
+        gha_array = json.dumps([
+            {"name": "Run tests", "conclusion": "failure", "message": "ECONNRESET 503"}
+        ])
+        res = classify.classify_input(gha_array)
+        self.assertEqual(res["format"], "gha-json")
+        self.assertEqual(res["top_archetype"], "Network / External")
+
+    def test_explicit_gha_json_on_bracketed_log_raises(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        with self.assertRaises(json.JSONDecodeError):
+            classify.classify_input(log, fmt="gha-json")
+
+    def test_cli_auto_fallback_warns_on_stderr_only(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as tmp:
+            tmp.write(log)
+            tmp_path = Path(tmp.name)
+        try:
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = classify.main([str(tmp_path)])
+            self.assertEqual(rc, 0)
+            self.assertIn("Input format: text", stdout_buf.getvalue())
+            self.assertNotIn("Warning:", stdout_buf.getvalue())
+            self.assertIn("Warning:", stderr_buf.getvalue())
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def test_cli_json_auto_fallback_keeps_stdout_valid_json(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as tmp:
+            tmp.write(log)
+            tmp_path = Path(tmp.name)
+        try:
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = classify.main([str(tmp_path), "--json"])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(stdout_buf.getvalue())
+            self.assertEqual(parsed["format"], "text")
+            self.assertNotIn("warning", parsed)
+            self.assertIn("Warning:", stderr_buf.getvalue())
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    def test_junit_failure_type_attribute_extracted(self):
+        xml_data = '<testsuite><testcase classname="t" name="test_x"><failure type="TimeoutError"/></testcase></testsuite>'
+        res = classify.classify_input(xml_data)
+        self.assertEqual(res["format"], "junit")
+        self.assertEqual(res["top_archetype"], "Async / Race")
+
+    def test_utf8_bom_prefixed_junit_detected(self):
+        xml_data = '\ufeff<testsuite><testcase classname="t" name="test_x"><failure message="ECONNRESET"/></testcase></testsuite>'
+        res = classify.classify_input(xml_data)
+        self.assertEqual(res["format"], "junit")
+        self.assertEqual(res["top_archetype"], "Network / External")
+
+    def test_cli_missing_file_returns_one(self):
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf):
+            rc = classify.main(["/nonexistent/path/does_not_exist.log"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Error:", stderr_buf.getvalue())
 
 
 if __name__ == "__main__":

@@ -15,8 +15,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Compile Python sources
+        run: python3 -m py_compile scripts/*.py investigations/pytest-11603/pytest_parallel_copies.py
+
       - name: Run Python unit tests
         run: python3 -m unittest discover -s tests -v
+
+      - name: Smoke-test CLI tools
+        run: |
+          python3 scripts/isolate.py --help >/dev/null
+          printf '[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending\n' > /tmp/ci-sample.log
+          python3 scripts/classify.py /tmp/ci-sample.log --json >/dev/null
 
       - name: Smoke-test repro-loop.sh
         run: |

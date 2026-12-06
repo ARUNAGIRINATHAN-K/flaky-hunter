@@ -4,6 +4,8 @@
 
 # Flaky Hunter
 
+Agent skill that hunts, reproduces, diagnoses, and fixes flaky tests. Evidence first, with no sleep() or retry workarounds.
+
 [![GitHub stars](https://img.shields.io/github/stars/ARUNAGIRINATHAN-K/flaky-hunter?style=flat)](https://github.com/ARUNAGIRINATHAN-K/flaky-hunter/stargazers)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

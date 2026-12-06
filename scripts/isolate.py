@@ -10,6 +10,7 @@ Usage:
 """
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from typing import Dict, List, Optional, Tuple
 
 def validate_pytest_command(suite_cmd: str) -> List[str]:
     """Parse suite_cmd safely and verify it invokes pytest."""
-    tokens = shlex.split(suite_cmd)
+    tokens = shlex.split(suite_cmd, posix=(os.name != "nt"))
     if not tokens:
         raise ValueError("Suite command is empty.")
     if tokens[0] == "pytest":
@@ -93,25 +94,46 @@ def bisect_predecessors(
     return candidates, steps
 
 
+def _extract_suite_options(base_cmd: List[str], exe_len: int) -> List[str]:
+    """Extract option flags (and their values) from base_cmd while skipping positional paths."""
+    options: List[str] = []
+    tokens = base_cmd[exe_len:]
+    i = 0
+    value_flags = {"-k", "-m", "-p", "-o", "-c", "--rootdir", "--confcutdir", "--tb", "-W", "--maxfail", "-n"}
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith("-"):
+            options.append(tok)
+            if tok in value_flags and i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+                i += 1
+                options.append(tokens[i])
+        i += 1
+    return options
+
+
 def execute_isolation(target: str, suite_cmd: str, runs: int, timeout: int, max_steps: int) -> Dict[str, object]:
     base_cmd = validate_pytest_command(suite_cmd)
     exe = base_cmd[:3] if base_cmd[0] in ("python", "python3") else base_cmd[:1]
+    run_prefix = exe + _extract_suite_options(base_cmd, len(exe))
 
     # Step 1: Run target alone
     alone_failures = 0
+    runs_executed = 0
     for _ in range(runs):
-        rc, _ = run_cmd(exe + ["-q", target], timeout)
+        runs_executed += 1
+        rc, _ = run_cmd(run_prefix + ["-q", target], timeout)
         if rc != 0:
             alone_failures += 1
+            break
 
     if alone_failures > 0:
         return {
             "status": "FAILS_ALONE",
             "target": target,
             "alone_failures": alone_failures,
-            "runs": runs,
+            "runs": runs_executed,
             "minimal_trigger": [],
-            "message": f"Target failed {alone_failures}/{runs} times alone; not purely order-dependent.",
+            "message": f"Target failed {alone_failures}/{runs_executed} times alone; not purely order-dependent.",
         }
 
     # Step 2: Collect tests and run predecessors + target
@@ -126,29 +148,29 @@ def execute_isolation(target: str, suite_cmd: str, runs: int, timeout: int, max_
             "status": "NO_PREDECESSORS",
             "target": target,
             "alone_failures": 0,
-            "runs": runs,
+            "runs": runs_executed,
             "minimal_trigger": [],
             "message": "Target is the first collected test; no predecessors to bisect.",
         }
 
-    rc_suite, _ = run_cmd(exe + ["-q"] + predecessors + [target], timeout)
+    rc_suite, _ = run_cmd(run_prefix + ["-q"] + predecessors + [target], timeout)
     if rc_suite == 0:
         return {
             "status": "NOT_REPRODUCED_IN_SUITE",
             "target": target,
             "alone_failures": 0,
-            "runs": runs,
+            "runs": runs_executed,
             "minimal_trigger": [],
             "message": "Target passed both alone and after all predecessors.",
         }
 
     # Step 3: Bisect
-    minimal, steps = bisect_predecessors(exe, predecessors, target, timeout, max_steps)
+    minimal, steps = bisect_predecessors(run_prefix, predecessors, target, timeout, max_steps)
     return {
         "status": "ISOLATED",
         "target": target,
         "alone_failures": 0,
-        "runs": runs,
+        "runs": runs_executed,
         "bisect_steps": steps,
         "bisect_complete": len(minimal) == 1,
         "minimal_trigger": minimal,
@@ -169,6 +191,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.runs < 1 or args.runs > 20:
         print("Error: --runs must be between 1 and 20.", file=sys.stderr)
+        return 2
+    if args.timeout < 1:
+        print("Error: --timeout must be at least 1 second.", file=sys.stderr)
+        return 2
+    if args.max_steps < 1:
+        print("Error: --max-steps must be at least 1.", file=sys.stderr)
         return 2
 
     if not args.execute:

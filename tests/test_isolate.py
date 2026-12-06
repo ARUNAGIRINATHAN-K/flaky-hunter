@@ -44,11 +44,47 @@ class TestIsolate(unittest.TestCase):
         rc = isolate.main(["--test", "t", "--suite", "pytest", "--runs", "0"])
         self.assertEqual(rc, 2)
 
+    def test_invalid_timeout_and_max_steps_return_two(self):
+        self.assertEqual(isolate.main(["--test", "t", "--suite", "pytest", "--timeout", "0"]), 2)
+        self.assertEqual(isolate.main(["--test", "t", "--suite", "pytest", "--max-steps", "0"]), 2)
+
     def test_collect_pytest_tests_preserves_flags(self):
         with patch.object(isolate, "run_cmd", return_value=(0, "tests/test_a.py::test_one\n")) as mock_run:
             tests = isolate.collect_pytest_tests(["pytest", "-k", "test_one", "tests/"], timeout=10)
         self.assertEqual(tests, ["tests/test_a.py::test_one"])
         mock_run.assert_called_once_with(["pytest", "--collect-only", "-q", "-k", "test_one", "tests/"], 10)
+
+    def test_execute_isolation_fails_alone_breaks_early(self):
+        with patch.object(isolate, "run_cmd", return_value=(1, "FAILED")) as mock_run:
+            res = isolate.execute_isolation("tests/test_a.py::t1", "pytest -p no:cacheprovider tests/", runs=5, timeout=10, max_steps=10)
+        self.assertEqual(res["status"], "FAILS_ALONE")
+        self.assertEqual(res["runs"], 1)
+        mock_run.assert_called_once_with(["pytest", "-p", "no:cacheprovider", "-q", "tests/test_a.py::t1"], 10)
+
+    def test_execute_isolation_no_predecessors(self):
+        with patch.object(isolate, "run_cmd", return_value=(0, "PASSED")), \
+             patch.object(isolate, "collect_pytest_tests", return_value=["tests/test_a.py::t1", "tests/test_a.py::t2"]):
+            res = isolate.execute_isolation("tests/test_a.py::t1", "pytest tests/", runs=1, timeout=10, max_steps=10)
+        self.assertEqual(res["status"], "NO_PREDECESSORS")
+
+    def test_execute_isolation_not_reproduced_in_suite(self):
+        with patch.object(isolate, "run_cmd", return_value=(0, "PASSED")), \
+             patch.object(isolate, "collect_pytest_tests", return_value=["tests/test_a.py::t0", "tests/test_a.py::t1"]):
+            res = isolate.execute_isolation("tests/test_a.py::t1", "pytest tests/", runs=1, timeout=10, max_steps=10)
+        self.assertEqual(res["status"], "NOT_REPRODUCED_IN_SUITE")
+
+    def test_execute_isolation_isolated_preserves_suite_flags(self):
+        def fake_run(cmd, timeout):
+            if "t_bad" in cmd and "t_target" in cmd:
+                return 1, "FAILED"
+            return 0, "PASSED"
+
+        with patch.object(isolate, "run_cmd", side_effect=fake_run), \
+             patch.object(isolate, "collect_pytest_tests", return_value=["t_ok", "t_bad", "t_target"]):
+            res = isolate.execute_isolation("t_target", "pytest -p no:cacheprovider tests/", runs=1, timeout=10, max_steps=10)
+        self.assertEqual(res["status"], "ISOLATED")
+        self.assertTrue(res["bisect_complete"])
+        self.assertEqual(res["minimal_trigger"], ["t_bad"])
 
 
 if __name__ == "__main__":
