@@ -15,7 +15,7 @@ Flaky tests hide real race conditions, timezone bugs, and shared state behind "p
 
 ---
 
-> **Proof:** Fixed doc contract in pytest-dev/pytest [#15542] — [fix-11603-docstring-multiprocess-safe](https://github.com/pytest-dev/pytest/pull/15542)
+> **Proof in progress:** PR opened in `pytest-dev/pytest` — [#15542](https://github.com/pytest-dev/pytest/pull/15542) — docstring fix for #11603, awaiting review. See [Proof](#proof).
 
 ---
 
@@ -119,17 +119,38 @@ Risk: Low — bounded wait_for timeout (5s) still fails fast on real regressions
 
 <summary><b>Proof:<b>Fixed doc contract in pytest-dev/pytest</summary>
 
-## Real-World Investigations
+## Proof
 
-Flaky Hunter is used to investigate historical flaky-test reports using structured triage, multi-environment reproduction, and root-cause analysis—including verifying when an issue is already handled upstream so no duplicate PR is opened.
+No merged PRs yet — proof is shown honestly, including investigations that ended in STOP.
 
-- **[pytest Issue #11603 Case Study](investigations/pytest-11603/README.md)** — Experimental observations from investigating `testing/_py/test_local.py::TestLocalPath::test_make_numbered_dir_multiprocess_safe`:
-  - `50` recorded executions.
-  - `4` concurrent workers in the dedicated parallel experiment.
-  - `2` tested operating environments (Windows 11 and Ubuntu WSL2).
-  - `0` failures observed (experimental observations; does not claim the historical Fedora CI race is fixed).
+### Open PR
 
-Fixed doc contract in pytest-dev/pytest [#15542] — [fix-11603-docstring-multiprocess-safe](https://github.com/pytest-dev/pytest/pull/15542)
+- **pytest-dev/pytest [#15542](https://github.com/pytest-dev/pytest/pull/15542)** — Fix #11603 follow-up: Correct `make_numbered_dir` multiprocess-safety docstring
+    - Status: **Opened, awaiting review** — not merged yet
+    - Scope: Docstring-only, no behavior change. Corrects legacy `py.path.local.make_numbered_dir` to state it is NOT guaranteed multiprocess-safe, per #11603 / #11611.
+    - Evidence: 20/20 Windows runs passed + XPASS, Linux (WSL Ubuntu) run passed — failure not reproduced in this checkout, which does not invalidate the historical Fedora CI failures.
+
+### Real-World Investigations
+
+`flaky-hunter` is used to investigate historical flaky-test reports using structured triage, multi-environment reproduction, and root-cause analysis — including verifying when an issue is already handled upstream so no duplicate PR is opened.
+
+- **[pytest Issue #11603 Case Study](investigations/pytest-11603/README.md)** — Investigating `testing/_py/test_local.py::TestLocalPath::test_make_numbered_dir_multiprocess_safe`:
+    - `50` recorded executions
+    - `4` concurrent workers in the dedicated parallel experiment
+    - `2` tested operating environments (Windows 11 and Ubuntu WSL2)
+    - `0` failures observed (experimental observations; does not claim the historical Fedora CI race is fixed)
+    - Outcome: Led to PR [#15542](https://github.com/pytest-dev/pytest/pull/15542) above.
+
+- **pytest Issue #11886 — STOPPED at Phase 1**
+    - No repro script, no assertion, no exact pytest 8.x version in issue. Closed as stale upstream.
+    - Triage: Order / Config, low confidence for a pytest-core bug. Likely Snowpark / test-order logging config.
+    - Decision: Do NOT open PR.
+
+- **pytest Issue #13693 — IN PROGRESS**
+    - Live logging from background threads is racy, `capfd` / `capsys` lose messages.
+    - Repro confirmed: **20/20 fails** with `--log-cli-level=INFO`, `loss_count` 38–165. Controls pass (5/5 no log-cli, 5/5 no thread). Barrier test fails deterministically.
+    - Fix design approved: Option B — write live logs directly to the original terminal stream without suspending capture.
+    - Status: Diff in review, PR not yet opened.
 
 </details>
 
@@ -204,11 +225,7 @@ python3 scripts/isolate.py --test "tests/test_a.py::test_target" --suite "pytest
 
 ## Versioning & Releases
 
-The skill version is tracked in [`SKILL.md`](SKILL.md) (`version: 0.1.0`). No GitHub release has been published yet. To tag a release locally:
-
-```bash
-git tag -a v0.1.0 -m "flaky-hunter v0.1.0"
-```
+The skill version is tracked in [`SKILL.md`](SKILL.md) (`version: 0.1.0`). See [Releases](https://github.com/ARUNAGIRINATHAN-K/flaky-hunter/releases) for published tags.
 
 ---
 

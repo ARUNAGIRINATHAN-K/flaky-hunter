@@ -68,6 +68,38 @@ class TestClassify(unittest.TestCase):
         with self.assertRaises(json.JSONDecodeError):
             classify.classify_input("{not valid json", fmt="gha-json")
 
+    def test_word_boundaries_prevent_substring_false_positives(self):
+        res = classify.classify_input("stacktrace update border candidate asleep")
+        self.assertEqual(res["top_archetype"], "Unclassified")
+        self.assertEqual(res["top_score"], 0)
+
+    def test_namespaced_junit_xml(self):
+        xml_data = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns="https://example.com/junit" name="suite" tests="1" failures="1">
+  <testcase classname="pkg.TestAuth" name="test_token">
+    <failure message="Timeout waiting for promise">await timed out</failure>
+  </testcase>
+</testsuite>"""
+        res = classify.classify_input(xml_data, fmt="junit")
+        self.assertEqual(res["top_archetype"], "Async / Race")
+        self.assertTrue(any("pkg.TestAuth::test_token" in e for e in res["evidence"]))
+
+    def test_gha_json_ignores_passing_steps(self):
+        gha_data = json.dumps({
+            "jobs": [
+                {
+                    "name": "ci",
+                    "conclusion": "failure",
+                    "steps": [
+                        {"name": "Checkout and update date", "conclusion": "success", "message": "timezone utc"},
+                        {"name": "Run tests", "conclusion": "failure", "message": "ECONNRESET 503"},
+                    ],
+                }
+            ]
+        })
+        res = classify.classify_input(gha_data, fmt="gha-json")
+        self.assertEqual(res["top_archetype"], "Network / External")
+
 
 if __name__ == "__main__":
     unittest.main()

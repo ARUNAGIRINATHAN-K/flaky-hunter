@@ -39,7 +39,11 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --agent)
-      TARGET_AGENT="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --agent requires a value." >&2
+        exit 2
+      fi
+      TARGET_AGENT="$2"
       shift 2
       ;;
     --project)
@@ -52,7 +56,11 @@ while [[ $# -gt 0 ]]; do
       fi
       ;;
     --home)
-      HOME_DIR="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "Error: --home requires a directory path." >&2
+        exit 2
+      fi
+      HOME_DIR="$2"
       shift 2
       ;;
     --dry-run)
