@@ -100,6 +100,30 @@ class TestClassify(unittest.TestCase):
         res = classify.classify_input(gha_data, fmt="gha-json")
         self.assertEqual(res["top_archetype"], "Network / External")
 
+    def test_auto_detect_bracketed_timestamp_falls_back_to_text(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        res = classify.classify_input(log)
+        self.assertEqual(res["format"], "text")
+
+    def test_auto_detect_leading_angle_bracket_falls_back_to_text(self):
+        log = "<frozen importlib._bootstrap>: test timed out waiting for webhook"
+        res = classify.classify_input(log)
+        self.assertEqual(res["format"], "text")
+        self.assertEqual(res["top_archetype"], "Async / Race")
+
+    def test_valid_json_array_detected_as_gha_json(self):
+        gha_array = json.dumps([
+            {"name": "test-job", "conclusion": "failure", "message": "ECONNRESET 503 DNS"}
+        ])
+        res = classify.classify_input(gha_array)
+        self.assertEqual(res["format"], "gha-json")
+        self.assertEqual(res["top_archetype"], "Network / External")
+
+    def test_explicit_gha_json_malformed_bracket_still_raises(self):
+        log = "[2026-12-06 10:00:01] FAILED tests/test_pay.py::test_refund - AssertionError: got pending"
+        with self.assertRaises(json.JSONDecodeError):
+            classify.classify_input(log, fmt="gha-json")
+
 
 if __name__ == "__main__":
     unittest.main()

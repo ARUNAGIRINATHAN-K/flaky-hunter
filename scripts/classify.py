@@ -122,15 +122,32 @@ def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
 
     resolved_fmt = detect_format(raw) if fmt == "auto" else fmt
     extracted_evidence: List[str] = []
+    warning: Optional[str] = None
 
     if resolved_fmt == "junit":
-        text, extracted_evidence = extract_from_junit(raw)
-        if not text.strip():
+        try:
+            text, extracted_evidence = extract_from_junit(raw)
+        except ET.ParseError as exc:
+            if fmt != "auto":
+                raise
+            warning = f"Warning: auto-detected junit failed to parse ({exc}); falling back to text."
+            resolved_fmt = "text"
             text = raw
+        else:
+            if not text.strip():
+                text = raw
     elif resolved_fmt == "gha-json":
-        text, extracted_evidence = extract_from_gha_json(raw)
-        if not text.strip():
+        try:
+            text, extracted_evidence = extract_from_gha_json(raw)
+        except json.JSONDecodeError as exc:
+            if fmt != "auto":
+                raise
+            warning = f"Warning: auto-detected gha-json failed to parse ({exc}); falling back to text."
+            resolved_fmt = "text"
             text = raw
+        else:
+            if not text.strip():
+                text = raw
     elif resolved_fmt == "text":
         text = raw
     else:
@@ -139,7 +156,7 @@ def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
     scored, confidence = score_text(text)
     top_name, top_score, top_keywords = scored[0]
 
-    return {
+    result: Dict[str, object] = {
         "format": resolved_fmt,
         "top_archetype": top_name if top_score > 0 else "Unclassified",
         "top_score": top_score,
@@ -149,6 +166,9 @@ def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
         "scores": [{"archetype": name, "score": s, "keywords": kw} for name, s, kw in scored],
         "reference": "references/archetypes.md",
     }
+    if warning:
+        result["warning"] = warning
+    return result
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -174,6 +194,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (OSError, ET.ParseError, json.JSONDecodeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
+
+    warning = result.pop("warning", None)
+    if warning:
+        print(warning, file=sys.stderr)
 
     if args.json:
         print(json.dumps(result, indent=2))
