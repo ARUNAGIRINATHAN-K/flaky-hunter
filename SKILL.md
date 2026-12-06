@@ -47,8 +47,8 @@ Repro plan: <which repro strategy from section 2 to try first>
 
 Strategy matrix - try in order, stop when you get >=1 failure:
 
-A. **Repeat:** Same test alone, N=50 (or N=20 for slow tests). `scripts/repro-loop.sh "<test>" 50`
-B. **Order:** Full file, then full suite with random order. `scripts/isolate.py --test <id> --suite <cmd>`
+A. **Repeat:** Same test alone, N=50 (or N=20 for slow tests). `scripts/repro-loop.sh "<test>" 50` (scripts live inside the `flaky-hunter` skill directory).
+B. **Order:** Full file, then full suite with random order. `scripts/isolate.py --test <id> --suite <cmd>` (pass `--execute` for automated `pytest` bisection).
 C. **Parallel:** Run with `-n auto` / `--parallel` / `-p 4`.
 D. **Clock / TZ:** Run with `TZ=America/New_York`, `TZ=Pacific/Kiritimati`, `TZ=UTC`.
 E. **Stress:** CPU throttle / low memory. Async + timeout flakes appear.
@@ -117,7 +117,7 @@ If verification fails, loop back to section 3. Do not ship a "maybe fixed".
 ## 6. Suite Audit
 
 1. Parse last 30 CI runs / collect tests.
-2. Rank tests by historical failure rate (use `scripts/classify.py` on logs if provided).
+2. Rank tests by historical failure rate (use `scripts/classify.py` on text logs, `--format junit` JUnit XML, or `--format gha-json` GitHub Actions JSON; add `--json` for structured output).
 3. For top 10, run Triage only - do NOT fix all at once. Present table: Test | Archetype | Rate | Suggested Fix | Effort S/M/L
 4. Ask which to fix first.
 

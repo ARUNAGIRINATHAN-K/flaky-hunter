@@ -13,7 +13,7 @@ import json
 import shlex
 import subprocess
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 def validate_pytest_command(suite_cmd: str) -> List[str]:
@@ -46,10 +46,9 @@ def run_cmd(cmd: List[str], timeout: int) -> Tuple[int, str]:
 
 
 def collect_pytest_tests(base_cmd: List[str], timeout: int) -> List[str]:
-    """Collect node IDs using pytest --collect-only -q."""
+    """Collect node IDs using pytest --collect-only -q while preserving suite flags."""
     exe = base_cmd[:3] if base_cmd[0] in ("python", "python3") else base_cmd[:1]
-    rest = [t for t in base_cmd[len(exe):] if not t.startswith("-")]
-    collect_cmd = exe + ["--collect-only", "-q"] + rest
+    collect_cmd = exe + ["--collect-only", "-q"] + base_cmd[len(exe):]
     rc, out = run_cmd(collect_cmd, timeout)
     if rc != 0:
         raise RuntimeError(f"Failed to collect tests (exit {rc}): {out}")
@@ -151,12 +150,13 @@ def execute_isolation(target: str, suite_cmd: str, runs: int, timeout: int, max_
         "alone_failures": 0,
         "runs": runs,
         "bisect_steps": steps,
+        "bisect_complete": len(minimal) == 1,
         "minimal_trigger": minimal,
         "message": f"Target passes alone but fails after: {', '.join(minimal)}",
     }
 
 
-def main(argv: List[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Bisect test-order dependency.")
     parser.add_argument("--test", required=True, help="Target test ID (e.g. tests/test_a.py::test_target)")
     parser.add_argument("--suite", required=True, help="Suite command (e.g. 'pytest tests/ -q')")

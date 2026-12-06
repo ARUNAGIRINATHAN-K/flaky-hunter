@@ -13,17 +13,21 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 RULES: List[Tuple[str, List[str]]] = [
-    ("Time / Timezone / Clock", ["timezone", r"\bdst\b", "midnight", "date", "expired", r"\butc\b", "month-end", "clock"]),
-    ("Async / Race", ["timeout", "timed out", r"\bawait\b", "promise", "race", "sleep", "event loop", "webhook", "not yet"]),
-    ("Test Order / Shared State", ["already exists", "duplicate", "unique constraint", "leftover", "dirty", "order", "depends", "shared state"]),
-    ("Randomness / Seed", ["random", "seed", "shuffle", "uuid", "hash", "ordering", "non-deterministic"]),
+    ("Time / Timezone / Clock", ["timezone", r"\bdst\b", "midnight", r"\bdate\b", "expired", r"\butc\b", "month-end", r"\bclock\b"]),
+    ("Async / Race", ["timeout", "timed out", r"\bawait\b", "promise", r"\brace\b", r"\bsleep\b", "event loop", "webhook", "not yet"]),
+    ("Test Order / Shared State", ["already exists", "duplicate", "unique constraint", "leftover", "dirty", r"\border\b", "depends", "shared state"]),
+    ("Randomness / Seed", ["random", r"\bseed\b", "shuffle", "uuid", r"\bhash\b", "ordering", "non-deterministic"]),
     ("Network / External", ["connection", "econnreset", r"\b502\b", r"\b503\b", r"\bdns\b", "socket", "network", "rate limit", r"\b429\b"]),
-    ("Resource Leak / Port", ["address already in use", r"\bport\b", "too many open files", "no space", "leak", "out of memory", r"\boom\b"]),
+    ("Resource Leak / Port", ["address already in use", r"\bport\b", "too many open files", "no space", r"\bleak\b", "out of memory", r"\boom\b"]),
     ("UI Timing", ["element not found", "stale", "detached", "playwright", "cypress", "locator", "visible", "animation"]),
 ]
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
 
 
 def extract_from_junit(raw: str) -> Tuple[str, List[str]]:
@@ -32,23 +36,23 @@ def extract_from_junit(raw: str) -> Tuple[str, List[str]]:
     snippets: List[str] = []
     evidence_items: List[str] = []
 
-    for tc in root.iter("testcase"):
-        name = tc.attrib.get("name", "<unknown>")
-        classname = tc.attrib.get("classname", "")
-        full_name = f"{classname}::{name}" if classname else name
-        for tag in ("failure", "error"):
-            node = tc.find(tag)
-            if node is not None:
-                msg = node.attrib.get("message", "")
-                body = (node.text or "").strip()
-                combined = " ".join(part for part in (full_name, msg, body) if part)
-                snippets.append(combined)
-                evidence_items.append(f"JUnit {tag} in {full_name}: {(msg or body)[:120]}".strip())
-
-    for tag in ("system-out", "system-err"):
-        for node in root.iter(tag):
-            if node.text and node.text.strip():
-                snippets.append(node.text.strip())
+    for elem in root.iter():
+        tag = _local_tag(elem.tag)
+        if tag == "testcase":
+            name = elem.attrib.get("name", "<unknown>")
+            classname = elem.attrib.get("classname", "")
+            full_name = f"{classname}::{name}" if classname else name
+            for child in elem:
+                child_tag = _local_tag(child.tag)
+                if child_tag in ("failure", "error"):
+                    msg = child.attrib.get("message", "")
+                    body = (child.text or "").strip()
+                    combined = " ".join(part for part in (full_name, msg, body) if part)
+                    snippets.append(combined)
+                    evidence_items.append(f"JUnit {child_tag} in {full_name}: {(msg or body)[:120]}".strip())
+        elif tag in ("system-out", "system-err"):
+            if elem.text and elem.text.strip():
+                snippets.append(elem.text.strip())
 
     return "\n".join(snippets), evidence_items
 
@@ -62,6 +66,8 @@ def extract_from_gha_json(raw: str) -> Tuple[str, List[str]]:
     def walk(obj: object, path: str = "") -> None:
         if isinstance(obj, dict):
             conclusion = str(obj.get("conclusion", "")).lower()
+            if conclusion in ("success", "skipped", "neutral"):
+                return
             name = obj.get("name") or obj.get("title") or obj.get("message") or ""
             if conclusion in ("failure", "timed_out", "cancelled") and name:
                 evidence_items.append(f"GHA {conclusion}: {name}")
@@ -95,7 +101,7 @@ def score_text(text: str) -> Tuple[List[Tuple[str, int, List[str]]], str]:
     lowered = text.lower()
     results: List[Tuple[str, int, List[str]]] = []
     for name, patterns in RULES:
-        matched = [pat.strip(r"\b") for pat in patterns if re.search(pat, lowered)]
+        matched = [pat.replace(r"\b", "") for pat in patterns if re.search(pat, lowered)]
         results.append((name, len(matched), matched))
     results.sort(key=lambda item: -item[1])
 
@@ -145,7 +151,7 @@ def classify_input(raw: str, fmt: str = "auto") -> Dict[str, object]:
     }
 
 
-def main(argv: List[str] | None = None) -> int:
+def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Classify CI logs, JUnit XML, or GitHub Actions JSON into a flaky test archetype."
     )

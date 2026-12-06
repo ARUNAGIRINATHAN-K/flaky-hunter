@@ -36,12 +36,14 @@ runs:
         INPUT_LOG_FILE: ${{ inputs.log-file }}
         INPUT_FORMAT: ${{ inputs.format }}
         ACTION_PATH: ${{ github.action_path }}
+        RUNNER_TEMP_DIR: ${{ runner.temp }}
       run: |
         set -euo pipefail
         if [[ ! -f "$INPUT_LOG_FILE" ]]; then
           echo "Error: log-file not found: $INPUT_LOG_FILE" >&2
           exit 1
         fi
+        REPORT_FILE="${RUNNER_TEMP_DIR}/flaky-triage.md"
         RESULT_JSON=$(python3 "$ACTION_PATH/scripts/classify.py" "$INPUT_LOG_FILE" --format "$INPUT_FORMAT" --json)
         ARCHETYPE=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["top_archetype"])' "$RESULT_JSON")
         CONFIDENCE=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["confidence"])' "$RESULT_JSON")
@@ -54,15 +56,27 @@ runs:
           echo "- **Confidence:** $CONFIDENCE (keyword heuristic on single log)"
           echo "- **Matched keywords:** $KEYWORDS"
           echo "- **Checklist:** \`references/archetypes.md\`"
-        } > flaky-triage.md
+        } > "$REPORT_FILE"
 
-        cat flaky-triage.md >> "$GITHUB_STEP_SUMMARY"
+        cat "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"
 
         {
-          echo "archetype=$ARCHETYPE"
-          echo "confidence=$CONFIDENCE"
-          echo "report_path=flaky-triage.md"
+          echo "archetype<<EOF"
+          echo "$ARCHETYPE"
+          echo "EOF"
+          echo "confidence<<EOF"
+          echo "$CONFIDENCE"
+          echo "EOF"
+          echo "report_path<<EOF"
+          echo "$REPORT_FILE"
+          echo "EOF"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Warn if PR commenting requested without token
+      if: ${{ inputs.comment-pr == 'true' && inputs.github-token == '' }}
+      shell: bash
+      run: |
+        echo "::warning::comment-pr is 'true' but github-token is empty; skipping PR comment."
 
     - name: Comment on PR (opt-in)
       if: ${{ inputs.comment-pr == 'true' && inputs.github-token != '' && github.event_name == 'pull_request' }}
@@ -70,7 +84,7 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPORT_FILE: ${{ steps.classify.outputs.report_path }}
       run: |
         set -euo pipefail
-        gh pr comment "$PR_NUMBER" --body-file flaky-triage.md
-
+        gh pr comment "$PR_NUMBER" --body-file "$REPORT_FILE"

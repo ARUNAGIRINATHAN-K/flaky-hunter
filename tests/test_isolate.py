@@ -44,6 +44,12 @@ class TestIsolate(unittest.TestCase):
         rc = isolate.main(["--test", "t", "--suite", "pytest", "--runs", "0"])
         self.assertEqual(rc, 2)
 
+    def test_collect_pytest_tests_preserves_flags(self):
+        with patch.object(isolate, "run_cmd", return_value=(0, "tests/test_a.py::test_one\n")) as mock_run:
+            tests = isolate.collect_pytest_tests(["pytest", "-k", "test_one", "tests/"], timeout=10)
+        self.assertEqual(tests, ["tests/test_a.py::test_one"])
+        mock_run.assert_called_once_with(["pytest", "--collect-only", "-q", "-k", "test_one", "tests/"], 10)
+
 
 if __name__ == "__main__":
     unittest.main()
